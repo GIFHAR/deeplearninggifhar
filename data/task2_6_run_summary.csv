@@ -1,0 +1,9 @@
+quantity,value
+rmse_out_manual,0.001499
+rmse_out_autograd,0.001504
+max_pred_difference,2.369104e-04
+wall_time_manual_s,15.7
+wall_time_autograd_s,39.0
+W1_worst_entry_gradient,4.065814e-13
+W1_median_gradient,4.463879e-03
+W1_max_abs_error,4.869152e-16

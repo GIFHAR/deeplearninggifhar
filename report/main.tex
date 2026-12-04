@@ -1,0 +1,999 @@
+\documentclass{article}
+\usepackage{amsmath,amssymb,graphicx,booktabs,02456}
+\usepackage{url}
+\graphicspath{{figures/}{../figures/}{./}}
+
+\toappear{02456 Deep Learning, DTU Compute, Fall 2026}
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\xhat}{\hat{x}}
+\DeclareMathOperator{\diag}{diag}
+
+\renewcommand{\paragraph}[1]{\par\smallskip\noindent\textbf{#1}\ \ignorespaces}
+
+\title{Physics-Informed Neural Networks for a Damped Oscillator and the 1D Heat Equation}
+
+\name{%
+  \begin{tabular}{c}
+    Gifhar Rahman (s254296)
+  \end{tabular}
+}
+\address{}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Physics-informed neural networks add the residual of a governing equation
+to the training loss, constraining a network where labelled data is
+absent. We study two problems. For a damped harmonic
+oscillator we derive the first and second input derivatives of a
+one-hidden-layer tanh network analytically, derive every parameter
+gradient of the physics-informed loss by hand, and verify them against
+central finite differences to a relative error of $10^{-9}$. Training on
+ten observations confined to the first half of the interval leaves the
+network unconstrained on the second half, where it drifts away from the
+reference. Holding everything else fixed and switching the residual on
+reduces the error there by a factor of about 200. We then solve the 1D
+heat equation for five initial profiles, where an untuned
+finite-difference solver proves both more accurate and far cheaper than
+training the network. On the evidence collected here the physics term
+earns its place as a regulariser under sparse observations rather than
+as a replacement for numerical integration.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+Many differential equations are solved numerically rather than in closed
+form. Physics-informed neural networks \cite{raissi2019pinns} add the
+residual of the governing equation, evaluated at sampled collocation
+points, to the training loss, so the network is penalised for violating
+the physics even where no labelled data exists. We derive the input
+derivatives of a shallow tanh network and every parameter gradient of
+such a loss, verify them numerically, train on a damped oscillator from
+ten observations, and then apply the same idea to the 1D heat equation
+and measure it against a classical solver. The code for every experiment
+reported here, together with the data files behind each table, is at
+\url{https://github.com/GIFHAR/deeplearninggifhar}. All figures are
+collected in Appendix~\ref{app:figs} and all settings in
+Appendix~\ref{app:config}.
+
+\section{Derivatives of the network}
+\label{sec:task1}
+
+\subsection{Input derivatives}
+\label{ssec:inputderiv}
+
+For a feedforward network with one hidden layer of $H$ units, tanh
+activation, input $x\in\R^{d}$ and scalar output $y$,
+\begin{equation}
+z = W_1 x + b_1 \in \R^{H},\quad a = \tanh(z),\quad y = W_2 a + b_2,
+\end{equation}
+with $W_1\in\R^{H\times d}$, $b_1\in\R^{H}$, $W_2\in\R^{1\times H}$ and
+$b_2\in\R$. Writing $\tanh'(z)=1-\tanh^2(z)$ and
+$\tanh''(z)=-2\tanh(z)(1-\tanh^2(z))$, the gradient and Hessian with
+respect to the input are
+\begin{align}
+\nabla_x y &= W_1^{\top}\diag\!\big(\tanh'(z)\big)W_2^{\top},
+\label{eq:grad}\\
+\nabla_x^2 y &= W_1^{\top}\diag\!\big(\tanh''(z)\odot W_2^{\top}\big)W_1 .
+\label{eq:hess}
+\end{align}
+The Hessian is symmetric by construction, and $b_2$ is an additive
+constant so it vanishes under any input derivative. Appendix~\ref{app:task11}
+gives the derivation, built up from a single neuron to the vector case.
+
+\subsection{Cost of second-order derivatives}
+\label{ssec:cost}
+
+Evaluating \eqref{eq:grad} at one point costs $O(Hd)$, while assembling
+the full Hessian \eqref{eq:hess} costs $O(Hd^{2})$, since it has $d^2$
+entries each requiring a sum over $H$ neurons. Over $N$ collocation
+points this becomes $O(NHd^{2})$ against $O(NHd)$. Cost grows linearly
+in the width and in the number of points, but quadratically in the input
+dimension for second order against linearly for first, which is the main
+obstacle for high-dimensional problems.
+
+Most equations need only particular combinations of second derivatives,
+and those are often much cheaper than the matrix. For the architecture
+used here the Laplacian follows directly from \eqref{eq:hess} as
+\begin{equation}
+\Delta y = \sum_{j=1}^{H} W_{2,j}\,\tanh''(z_j)\,\lVert W_1[j,:]\rVert^{2},
+\label{eq:laplacian}
+\end{equation}
+which costs $O(Hd)$, the same as the gradient, and never forms the
+Hessian. Appendix~\ref{app:cost} expands this and lists what each
+candidate equation requires (Table~\ref{tab:derivs}).
+
+\section{Damped harmonic oscillator}
+\label{sec:task2}
+
+The system $x''+5x'+500x=0$ with $x(0)=1$ and $x'(0)=0$ is underdamped,
+with solution $x(t)=e^{-\delta t}[\cos(\omega t)+(\delta/\omega)\sin(\omega t)]$
+for $\delta=2.5$ and $\omega=\sqrt{493.75}$.
+
+\subsection{Sparse data and a data-only baseline}
+\label{ssec:baseline}
+
+Ten training points are taken on $(0,0.5)$ from the exact solution,
+chosen as the interior nodes of twelve evenly spaced points on $[0,0.5]$
+so that none sits at the initial condition (Figure~\ref{fig:data}). A
+single-hidden-layer network with $H=64$ trained on the mean squared
+error alone fits them closely, with a training error of
+$2.5\times10^{-5}$ and an RMSE of $0.057$ against the reference on
+$[0,0.5]$; these are different quantities and not directly comparable.
+Outside that range it fails: the RMSE on $(0.5,1]$ is $2.55$, a factor
+of 45 worse, and the prediction drifts upward while the true solution
+decays (Figure~\ref{fig:baseline}). It also misses the initial
+condition, predicting $x(0)\approx1.38$.
+
+Ten points constrain the network only where they lie. Many functions pass through all ten
+and behave quite differently elsewhere, and the data loss contains no
+term that depends on the network outside $(0,0.5)$, so what happens
+there is decided by the architecture rather than by the problem.
+
+\subsection{Physics-informed loss and its gradients}
+\label{ssec:loss}
+
+Two terms are added to the objective,
+\begin{equation}
+\mathcal{L} = \mathcal{L}_{\text{data}}
++ \lambda_{\text{phys}}\mathcal{L}_{\text{phys}}
++ \lambda_{\text{IC}}\mathcal{L}_{\text{IC}},
+\end{equation}
+with the data term averaged over the $N_d=10$ labelled points, the
+physics term averaged over $N_c$ unlabelled collocation points, and the
+two initial-condition terms summed:
+\begin{align}
+\mathcal{L}_{\text{data}} &= \tfrac{1}{N_d}\textstyle\sum_{n}\big(\xhat(t_n)-x_n\big)^2, \\
+\mathcal{L}_{\text{phys}} &= \tfrac{1}{N_c}\textstyle\sum_{p} r(\tau_p)^2, \\
+\mathcal{L}_{\text{IC}} &= \big(\xhat(0)-1\big)^2+\big(\xhat'(0)\big)^2 ,
+\end{align}
+where $r(t)=\xhat''(t)+5\xhat'(t)+500\xhat(t)$. The collocation points
+carry no labels and cover all of $[0,1]$, so the physics is enforced
+where the data is missing, and their number is independent of $N_d$.
+
+Substituting the derivative expressions from
+Section~\ref{ssec:inputderiv} expresses both terms through the
+weights and biases directly; the expanded forms are \eqref{eq:lphys} and \eqref{eq:lic}
+in Appendix~\ref{app:task23}. All four parameter gradients are derived by hand in
+Appendix~\ref{app:task23} (Table~\ref{tab:blocks}) with no automatic
+differentiation. Each one reduces to three building blocks per
+parameter. The gradients with respect to the first-layer weights and
+biases additionally need the third derivative
+$\tanh'''(z)=(1-\tanh^2z)(6\tanh^2z-2)$, because differentiating
+$\xhat''$ with respect to those parameters differentiates $\tanh''$
+through its pre-activation; the second-layer parameters stop at
+$\tanh''$.
+
+The loss components are badly out of balance from the start. With the
+configuration in Table~\ref{tab:config},
+$\mathcal{L}_{\text{data}}\approx1.5$ while
+$\mathcal{L}_{\text{phys}}\approx4.4\times10^{5}$, which follows from the
+factor 500 in the residual. This is a property of the objective rather than of
+the equation: the roots $-2.5\pm22.2i$ share a modulus of $\sqrt{500}$,
+so the stiffness ratio is 1 and the equation is not stiff. A large
+physics loss reflects the scaling of the residual and says nothing on
+its own about stiffness.
+
+\subsection{Verification before training}
+\label{ssec:gradcheck}
+
+We checked the analytic gradients against central differences with
+$\varepsilon=10^{-5}$ on a randomly initialised network, holding every
+other parameter and every sample point fixed. For the required $W^{(1)}$
+block the largest relative error is $1.0\times10^{-9}$, with an absolute
+error of $2.5\times10^{-6}$ on gradients reaching $8.6\times10^{4}$; the
+other blocks give $3.4\times10^{-10}$, $8.7\times10^{-12}$ and
+$3.4\times10^{-14}$. Sweeping $\varepsilon$ reproduces the expected
+trade-off between truncation error and round-off, with the minimum at
+the prescribed value (Figure~\ref{fig:gradcheck}).
+
+\subsection{Training on the hand-derived gradients}
+\label{ssec:train}
+
+Adam runs directly on those gradients, so automatic differentiation
+plays no part anywhere in this experiment. Tables~\ref{tab:config}
+and~\ref{tab:runs} give the full configuration, including every loss
+weight and the runs that depart from it. Since $\mathcal{L}_{\text{phys}}$ starts out about $3\times10^{5}$ times
+larger than $\mathcal{L}_{\text{data}}$, a weight that puts the two on a
+similar footing should be of order $10^{-5}$. That is a heuristic from loss
+values rather than a prediction of the optimum, but a sweep
+(Appendix~\ref{app:sweep}, Table~\ref{tab:sweep}) does find the best
+value there. We report $10^{-8}$ as weak and $10^{-5}$ as strong.
+
+\begin{table}[htb]
+\centering
+\caption{RMSE against the reference on 600 uniform points of $[0,1]$.}
+\label{tab:results}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Setting & $\lambda_{\text{phys}}$ & RMSE $[0,0.5]$ & RMSE $(0.5,1]$ \\
+\midrule
+Data only (Sec.~\ref{ssec:baseline}) & n/a       & 0.0565 & 2.553 \\
+No physics, IC only                  & $0$       & 0.0395 & 0.3125 \\
+Weak physics                         & $10^{-8}$ & 0.0140 & 0.0951 \\
+Strong physics                       & $10^{-5}$ & \textbf{0.0003} & \textbf{0.0015} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+With strong regularisation the prediction follows the reference across
+the whole interval, including the half that contains no labelled
+observations (Table~\ref{tab:results}, Figure~\ref{fig:pinn}). What the
+residual contributes is measured by the two rows that differ in nothing
+else: the error on $(0.5,1]$ falls from $0.3125$ at
+$\lambda_{\text{phys}}=0$ to $0.0015$ at $10^{-5}$, a factor of 208. The
+data-only baseline is three orders of magnitude worse again, but it
+differs in framework, seed, learning rate, epochs and initialisation and
+carries no initial-condition term, so that gap cannot be credited to the
+residual alone. More physics is not monotonically
+better: at $\lambda_{\text{phys}}=10^{-4}$ the data loss rises from
+$1.1\times10^{-7}$ to $6.1\times10^{-5}$ and the error on $(0.5,1]$
+worsens to $0.0069$.
+
+Two further points are discussed in Appendix~\ref{app:sweep}.
+$\mathcal{L}_{\text{phys}}$ settles near $3.3$ rather than reaching
+zero. The exact solution makes every term of the residual cancel, so
+nothing forces a positive floor; the remainder reflects the trained
+approximation. What the factor 500 does is set the scale on which that
+remainder is measured, which is why the absolute value of
+$\mathcal{L}_{\text{phys}}$ is not an accuracy measure. The scale of the
+first-layer initialisation also matters. Keeping the strong weight and
+everything else fixed, first-layer weights and biases at standard
+deviation $(1,1)$ give an error of $0.0910$ on $(0.5,1]$ against
+$0.0015$ for the $(30,10)$ used throughout, a factor of 61
+(Appendix~\ref{app:ablation}, Table~\ref{tab:ablation}). Since the
+initialisation does not restrict which functions the network can
+represent, this concerns optimisation difficulty at a given budget
+rather than expressivity, and it is consistent with frequency-dependent
+training difficulty.
+
+\subsection{Comparison with automatic differentiation}
+\label{ssec:autograd}
+
+The training was repeated with automatic differentiation throughout,
+from the same initialisation and with identical settings. The input
+derivatives $\xhat'$ and $\xhat''$ come from nested
+\path{torch.autograd.grad} calls that retain the graph, so the first
+derivative can be differentiated a second time. The parameter gradients
+come from the same function, called on the loss at every step and
+handed to the optimiser. The result reproduces the hand-derived
+gradients to machine precision: the relative error in the Euclidean norm
+ranges from $3.3\times10^{-16}$ to $2.1\times10^{-15}$ across the four
+blocks. The largest elementwise relative error is much higher at
+$9.6\times10^{-4}$, but that reflects the metric rather than a
+disagreement, since the worst entry belongs to a saturated unit whose
+gradient is $4.1\times10^{-13}$ and whose absolute error is
+$3.9\times10^{-16}$ (Appendix~\ref{app:autograd}, Table~\ref{tab:gradcmp}).
+
+Final results agree, with an error of $0.00150$ on $(0.5,1]$ for both
+and predictions differing by at most $2.4\times10^{-4}$, but the loss
+curves track each other only for the first $7\,500$ epochs and then
+separate (Figure~\ref{fig:autograd}). Floating-point addition is not
+associative, so the two computations differ in the last bits, and those
+differences grow during optimisation even though the objective is the
+same and the final predictions stay very close.
+
+Deriving the gradients by hand exposes structure that autograd does not
+show. The second derivative carries an explicit $W_{1,j}^{2}$ where the
+first carries only $W_{1,j}$, so the first-layer weights enter it more
+strongly. That is not a clean quadratic law, since $W_{1,j}$ also sits
+inside the argument of $\tanh''$, but it does point to the sensitivity
+to the initialisation scale noted above. The parameter gradients also
+require $\tanh'''$, one order beyond the equation itself.
+Agreement between the implementations confirms that the derivation and
+the code match for this network. It is not evidence that the model
+solves the equation, which the error against the reference measures
+separately, nor does it cover the architecture of
+Section~\ref{sec:task3}.
+
+\subsection{Hard and soft initial conditions}
+\label{ssec:hardic}
+
+Replacing the output by $\tilde{x}_\theta(t)=1+t^{2}f_\theta(t)$ gives
+$\tilde{x}_\theta(0)=1$, and since
+$\tilde{x}'_\theta=2tf_\theta+t^{2}f'_\theta$, also
+$\tilde{x}'_\theta(0)=0$, for any weights. A linear factor would leave
+$\tilde{x}'_\theta(0)=f_\theta(0)$, which pins the position but not the
+velocity. A cubic factor would force $\tilde{x}''_\theta(0)=0$, whereas
+the equation requires $x''(0)=-500$, so $t^{2}$ matches the two
+conditions and leaves the second derivative free.
+
+Removing $\mathcal{L}_{\text{IC}}$ and retraining, the conditions hold
+to machine precision, against $9.1\times10^{-5}$ and $5.8\times10^{-4}$
+for the soft model. The trajectory is worse elsewhere
+(Figure~\ref{fig:hardic}): the error on
+$(0.5,1]$ is $0.01313$ against $0.00150$, a factor of 8.8, and
+$\xhat''(0)$ comes out at $-433.7$ against $-494.3$ for the soft model
+and a true $-500$, a quantity the construction leaves unconstrained. Accuracy rather than loss is the fair comparison,
+since the two models optimise different objectives. At the three budgets
+tested the error falls steadily (Appendix~\ref{app:budget},
+Table~\ref{tab:budget}) without reaching the soft model even at $3.3$
+times the epochs, which points to slower convergence rather than a limit
+on what the model can represent. Substituting the construction into the
+residual gives
+\begin{equation}
+r_{\text{hard}} = 500 + (2+10t+500t^{2})f + (4t+5t^{2})f' + t^{2}f'' ,
+\label{eq:rhard}
+\end{equation}
+so $r_{\text{hard}}(0)=500+2f(0)$ and the model must produce
+$f(0)=-250$. The factor $t^{2}$ suppresses the sensitivity of the output
+and the data term near the origin, but \eqref{eq:rhard} retains a term
+in $f$ without that factor, so the gradients of the physics term do not
+vanish there. Poor conditioning of the reparametrisation is a
+plausible explanation, though not one we have established.
+
+Hard enforcement suits constraints that must hold exactly and removes a
+weight to tune. Soft enforcement is preferable when constraints are
+numerous or awkward to build in, when they are uncertain, or when a
+valid construction conditions the optimisation worse than the penalty it
+replaces.
+
+\section{The 1D heat equation}
+\label{sec:task3}
+
+We apply the same approach to $u_t=\alpha u_{xx}$ on $x\in[0,L]$ and
+$t\in[0,T]$, with $u(0,t)=u(L,t)=0$, taking $L=T=1$ and $\alpha=0.01$.
+The network now takes $(x,t)$, so $d=2$ and only the diagonal entry
+$u_{xx}$ is needed. The closed forms of Section~\ref{ssec:inputderiv}
+are specific to a single hidden layer and do not carry over to this
+network, which has three; its input derivatives are obtained by
+automatic differentiation instead.
+
+\subsection{Reference solutions}
+\label{ssec:heatref}
+
+The equation is specified by an initial temperature profile rather than
+a starting position, so the five cases are five initial profiles,
+generalising the single initial condition given in the project
+description. We take the sine modes
+$f_n(x)=\sin(n\pi x/L)$ for $n=1,\dots,5$, whose solutions
+\begin{equation}
+u_n(x,t)=\sin(n\pi x/L)\exp\!\big(-\alpha(n\pi/L)^{2}t\big)
+\label{eq:heatexact}
+\end{equation}
+extend the case given there, which is $n=1$. Each satisfies the
+boundaries exactly and decays at a rate proportional to $n^2$, so the
+cases are not rescalings of one another, and $\alpha=0.01$ keeps all
+five decaying visibly inside the window (Figure~\ref{fig:heatref}).
+
+\subsection{Loss}
+\label{ssec:heatloss}
+
+There is no data term, since this is a plain forward solve:
+$\mathcal{L}=\mathcal{L}_{\text{pde}}+\mathcal{L}_{\text{ic}}+\mathcal{L}_{\text{bc}}$
+with
+$\mathcal{L}_{\text{pde}}=\frac{1}{N_f}\sum_i(\hat{u}_t-\alpha\hat{u}_{xx})^2$,
+$\mathcal{L}_{\text{ic}}=\frac{1}{N_0}\sum_j(\hat{u}(x_j,0)-f_n(x_j))^2$
+and
+$\mathcal{L}_{\text{bc}}=\frac{1}{N_b}\sum_k\hat{u}(0,t_k)^2+\frac{1}{N_b}\sum_k\hat{u}(L,t_k)^2$.
+Each term is built from mean squared errors and they carry equal
+weight; $\mathcal{L}_{\text{bc}}$ is the sum of the two boundary means.
+Unlike the oscillator, the residual here is of the same order as the
+constraints, so no reweighting is needed. Both the input derivatives and the parameter gradients come
+from automatic differentiation. The comparison against a hand derivation
+in Section~\ref{ssec:autograd} validates the oscillator implementation
+only; this architecture is not covered by it.
+
+\subsection{Training and accuracy}
+\label{ssec:heattrain}
+
+Each mode gets its own network, trained on an identical budget so that
+the accuracies can be compared; Table~\ref{tab:config} gives the
+settings. Accuracy is the relative $L_2$ error against
+\eqref{eq:heatexact} on a $200\times200$ grid.
+
+Errors by mode are collected in Appendix~\ref{app:seeds},
+Table~\ref{tab:seeds}, together with the decay rate of each mode and the
+spread over seeds.
+
+The network reproduces all five references closely
+(Figure~\ref{fig:heatpinn}). A single run suggested that $n=4$ was much
+worse than $n=5$, which would look structural, but three seeds per mode
+give a spread of up to a factor of 8.3, as wide as the gap between
+neighbouring modes (Appendix~\ref{app:seeds}, Table~\ref{tab:seeds}).
+This is run-to-run variability rather than non-determinism: repeating a
+run with the same seed on the same machine and library version
+reproduced it, although a seed alone does not guarantee identical
+results across platforms or versions. What the measurements support is a
+grouping: modes up to $n=3$ reach $2$ to $4\times10^{-3}$, the higher
+modes about $1\times10^{-2}$. The loss curves separate more cleanly by
+mode (Figure~\ref{fig:heattrain}), consistent with frequency-dependent
+training difficulty, though the modes also differ in decay rate and
+derivative magnitude so this is not an isolated test of spatial
+frequency. The remedy that helped in Section~\ref{ssec:train} is harmful
+here: initialising the first layer at the mode frequency raised the
+error for $n=5$ by more than an order of magnitude
+(Appendix~\ref{app:ablation}, Table~\ref{tab:ablation}). At the depth
+and width tested here, three hidden layers can build high frequencies
+through composition, so wide first-layer weights are not needed and
+plausibly push the activations towards saturation instead. We did not
+measure unit activations or gradient magnitudes, so that reading is an
+explanation we have not established.
+
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{Accuracy against a classical solver.}
+For the heat equation an untuned explicit finite-difference scheme on
+the same five problems and the same output grid reaches relative $L_2$
+errors of $2.9\times10^{-5}$ to $9.5\times10^{-4}$, between 10 and 79
+times smaller than the network, in $0.028$\,s for all five against
+$454$\,s of training, both on the same CPU in double precision
+(Appendix~\ref{app:bench}, Table~\ref{tab:bench}). Separating training
+from inference does not rescue the comparison either: solving one mode
+and returning the field takes $5.2$\,ms, while one forward pass over the
+same grid takes $17.9$\,ms, so the solver is ahead even with training
+treated as free. The forward pass is timed on an untrained network of
+the same shape and is a proxy for the cost of inference rather than a
+measurement of the trained model. The network reproduces the
+dynamics to roughly one percent, which is a reasonable result for the
+method but not competitive as a way of solving this equation. The
+oscillator was not benchmarked against a solver, so this comparison
+covers the heat equation only.
+
+\paragraph{What limits the accuracy.}
+Three effects appear: the error concentrates in the higher modes, the
+losses are still falling when training stops, and the result varies by
+up to a factor of 8 across seeds. A finite-difference scheme avoids the
+last two, needing no training and returning the same numerical result
+under fixed settings, but not the first: its error grows with the mode
+too, from $2.9\times10^{-5}$ at $n=1$ to $9.5\times10^{-4}$ at $n=5$.
+Sensible next steps are L-BFGS after an Adam phase, Fourier feature
+embeddings, adaptive resampling towards large residuals, and ensembling
+over seeds.
+
+\paragraph{When a PINN is worth considering.}
+Not on the problems studied here. Both are low-dimensional with known
+closed forms, and a conventional solver applies directly and would be
+faster and more accurate. Training one network per initial profile also
+means every new condition needs retraining, which is where a solver is
+strongest. The oscillator experiment shows something narrower: the
+residual removes the failure that sparse labelled data causes outside
+its range, on an interval that has no labelled observations but does
+carry collocation points. The settings usually put forward for this
+family of methods are different in kind, among them high-dimensional
+problems, geometries where meshing dominates the cost, inverse problems
+and scattered measurements \cite{raissi2019pinns}; we tested none of
+them, so they are potential uses rather than findings. What this project
+does support is the narrower claim: under sparse observations the
+physics term earns its place as a regulariser.
+
+\bibliographystyle{IEEEbib}
+\bibliography{references}
+
+\newpage
+\appendix
+
+\section{Input derivatives}
+\label{app:task11}
+
+Let $\sigma(z)=\tanh(z)$, so that $\sigma'(z)=1-\tanh^2(z)$ and
+$\sigma''(z)=-2\tanh(z)\sigma'(z)$. The first drives the first input
+derivative and the second drives the second.
+
+\paragraph{One input, one neuron.}
+With $z=W_1x+b_1$,
+\begin{align}
+y &= W_2\tanh(W_1x+b_1)+b_2, \\
+y'(x) &= W_2(1-\tanh^2(z))W_1, \\
+y''(x) &= W_2\big(-2\tanh(z)(1-\tanh^2(z))\big)W_1^{2}.
+\end{align}
+$W_1$ appears once in $y'$ and twice in $y''$, which is the whole
+structure of the result.
+
+\paragraph{One input, $H$ neurons.}
+Summing over the hidden units,
+\begin{align}
+y'(x) &= \sum_{j} W_{2,j}(1-\tanh^2(z_j))W_{1,j}, \\
+y''(x) &= \sum_{j} W_{2,j}\big({-}2\tanh(z_j)(1-\tanh^2(z_j))\big)W_{1,j}^{2}.
+\end{align}
+
+\paragraph{Vector input.}
+Using $\partial z_j/\partial x_i=W_{1,ji}$,
+\begin{equation}
+\frac{\partial y}{\partial x_i}
+ = \sum_{j} W_{2,j}\sigma'(z_j)\frac{\partial z_j}{\partial x_i}
+ = \sum_{j} W_{2,j}\big(1-\tanh^2(z_j)\big)W_{1,ji},
+\end{equation}
+which is \eqref{eq:grad} in matrix form. Differentiating once more with
+respect to $x_k$, where $W_{2,j}$ and $W_{1,ji}$ are constant,
+\begin{equation}
+\frac{\partial^2 y}{\partial x_i\partial x_k}
+ = \sum_{j} W_{2,j}\sigma''(z_j)W_{1,ji}W_{1,jk},
+\end{equation}
+which is \eqref{eq:hess}. It is symmetric because it has the form
+$W_1^{\top}(\cdot)W_1$. For the oscillator $d=1$ and these reduce to
+$\xhat'$ and $\xhat''$ used in the residual.
+
+\section{Cost of second-order derivatives}
+\label{app:cost}
+
+The gradient costs $O(Hd)$ because each of the $H$ units contributes to
+each of the $d$ input components. The Hessian has $d^2$ entries, each a
+sum over $H$ units, hence $O(Hd^2)$. In a network trained on $N$
+collocation points both are evaluated at every point.
+
+Under automatic differentiation a first derivative is one extra backward
+pass, while a second differentiates through the first-derivative graph,
+which lengthens the graph and raises memory because that graph has to be
+retained before it can be differentiated again. Memory rather than
+arithmetic is often the binding constraint.
+
+Equation \eqref{eq:laplacian} shows that for this architecture the
+Laplacian costs $O(Hd)$ and does not require the Hessian. In a general
+autograd implementation the trace can instead be obtained from $d$
+Hessian-vector products, but a single such product is not a constant-cost
+operation, so that route costs $d$ times the cost of one product and is
+not automatically cheaper than forming the matrix. Claims about scaling
+therefore depend on the architecture and on the method used.
+
+\begin{table}[htb]
+\centering
+\caption{Derivatives required by each candidate equation.}
+\label{tab:derivs}
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+Equation & Required & Hessian part \\
+\midrule
+Oscillator ($d{=}1$) & $x''$               & single entry \\
+Heat ($x,t$)         & $u_t,\ u_{xx}$      & one diagonal entry \\
+Laplace ($x,y$)      & $u_{xx}+u_{yy}$     & trace \\
+Beam ($x$)           & $w''''$             & one direction \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:derivs} lists what each candidate equation needs. None of
+them requires the full Hessian, so in the implementations used in this
+report the matrix is never assembled.
+
+\section{Parameter gradients}
+\label{app:task23}
+
+Abbreviating $z_j(t)=W_{1,j}t+b_{1,j}$ and substituting
+Section~\ref{ssec:inputderiv} into the residual, the physics term reads
+\begin{align}
+\mathcal{L}_{\text{phys}} = \frac{1}{N_c}\sum_{p}\Big[
+&\textstyle\sum_j W_{2,j}\tanh''(z_j(\tau_p))W_{1,j}^{2} \nonumber\\[-2pt]
+&+5\textstyle\sum_j W_{2,j}\tanh'(z_j(\tau_p))W_{1,j} \nonumber\\
+&+500\big(\textstyle\sum_j W_{2,j}\tanh(z_j(\tau_p))+b_2\big)\Big]^{2},
+\label{eq:lphys}
+\end{align}
+and since $z_j(0)=b_{1,j}$ the initial-condition term becomes
+\begin{equation}
+\begin{split}
+\mathcal{L}_{\text{IC}} ={}&
+\Big(\textstyle\sum_j W_{2,j}\tanh(b_{1,j})+b_2-1\Big)^{2}\\
+&+\Big(\textstyle\sum_j W_{2,j}\tanh'(b_{1,j})W_{1,j}\Big)^{2}.
+\end{split}
+\label{eq:lic}
+\end{equation}
+
+With $z_j=W_{1,j}t+b_{1,j}$, $s_j=\tanh(z_j)$, $\sigma'_j=1-s_j^2$,
+$\sigma''_j=-2s_j(1-s_j^2)$ and
+$\sigma'''_j=(1-s_j^2)(6s_j^2-2)$, differentiating $\xhat$, $\xhat'$ and
+$\xhat''$ with respect to each parameter gives Table~\ref{tab:blocks}.
+
+\begin{table*}[htb]
+\centering
+\caption{Building blocks of the parameter gradients.}
+\label{tab:blocks}
+\small
+\begin{tabular}{@{}llll@{}}
+\toprule
+$\theta$ & $\partial\xhat/\partial\theta$ & $\partial\xhat'/\partial\theta$ & $\partial\xhat''/\partial\theta$ \\
+\midrule
+$W_{2,j}$ & $s_j$ & $\sigma'_j W_{1,j}$ & $\sigma''_j W_{1,j}^{2}$ \\
+$b_2$     & $1$   & $0$                 & $0$ \\
+$b_{1,j}$ & $W_{2,j}\sigma'_j$ & $W_{2,j}W_{1,j}\sigma''_j$ & $W_{2,j}W_{1,j}^{2}\sigma'''_j$ \\
+$W_{1,j}$ & $W_{2,j}\sigma'_j t$ & $W_{2,j}(\sigma'_j+W_{1,j}t\sigma''_j)$ & $W_{2,j}W_{1,j}(2\sigma''_j+W_{1,j}t\sigma'''_j)$ \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+The $W_{1,j}$ row needs the product rule, since $W_{1,j}$ sits inside
+$z_j$ and also appears as an explicit factor:
+\begin{align}
+\frac{\partial}{\partial W_{1,j}}&\big(W_{2,j}\sigma'(z_j)W_{1,j}\big) \nonumber\\
+ &= W_{2,j}\big(\sigma''(z_j)tW_{1,j}+\sigma'(z_j)\big), \\
+\frac{\partial}{\partial W_{1,j}}&\big(W_{2,j}\sigma''(z_j)W_{1,j}^{2}\big) \nonumber\\
+ &= W_{2,j}W_{1,j}\big(2\sigma''(z_j)+W_{1,j}t\sigma'''(z_j)\big).
+\end{align}
+The $b_{1,j}$ row follows the same way with
+$\partial z_j/\partial b_{1,j}=1$. Assembling, for any parameter
+$\theta$,
+\begin{align}
+\frac{\partial\mathcal{L}_{\text{data}}}{\partial\theta}
+  &= \frac{2}{N_d}\sum_{n}\big(\xhat(t_n)-x_n\big)\frac{\partial\xhat(t_n)}{\partial\theta}, \\
+\frac{\partial\mathcal{L}_{\text{phys}}}{\partial\theta}
+  &= \frac{2}{N_c}\sum_{p} r(\tau_p)\Big[
+     \frac{\partial\xhat''(\tau_p)}{\partial\theta}
+     +5\frac{\partial\xhat'(\tau_p)}{\partial\theta} \nonumber\\[-4pt]
+  &\qquad\qquad\quad +500\frac{\partial\xhat(\tau_p)}{\partial\theta}\Big], \\
+\frac{\partial\mathcal{L}_{\text{IC}}}{\partial\theta}
+  &= 2\big(\xhat(0)-1\big)\frac{\partial\xhat(0)}{\partial\theta}
+   + 2\xhat'(0)\frac{\partial\xhat'(0)}{\partial\theta},
+\end{align}
+and the gradient of $\mathcal{L}$ is their weighted sum. These are
+implemented in \path{src/pinn_manual.py}.
+
+\section{Experimental configuration}
+\label{app:config}
+
+\begin{table}[htb]
+\centering
+\caption{Settings for the main run of each experiment. Normal
+distributions are given by their standard deviation. Runs that depart
+from this table are listed in Table~\ref{tab:runs}.}
+\label{tab:config}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & Oscillator & Heat equation \\
+\midrule
+Input, output      & $t\to\xhat$ & $(x,t)\to\hat{u}$ \\
+Hidden layers      & 1 $\times$ 64, tanh & 3 $\times$ 48, tanh \\
+$W^{(1)}$ init     & $\mathcal{N}(0,\,\mathrm{sd}\,30)$ & PyTorch default \\
+$b^{(1)}$ init     & $\mathcal{N}(0,\,\mathrm{sd}\,10)$ & PyTorch default \\
+$W^{(2)}$ init     & $\mathcal{N}(0,\,\mathrm{sd}\,1/8)$ & PyTorch default \\
+$b^{(2)}$ init     & $0$ & PyTorch default \\
+Precision          & float64 & float64 \\
+Optimiser          & Adam & Adam \\
+Learning rate      & $10^{-3}$ & $10^{-3}$ \\
+$\beta_1,\beta_2,\epsilon$ & $0.9,\ 0.999,\ 10^{-8}$ & same \\
+Epochs             & $3\times10^{4}$ & $4\times10^{3}$ \\
+$\lambda_{\text{data}}$ & $1$ & n/a \\
+$\lambda_{\text{phys}}$ & $10^{-8}$ or $10^{-5}$ & $1$ \\
+$\lambda_{\text{IC}}$   & $1$ & $1$ \\
+$\lambda_{\text{bc}}$   & n/a & $1$ \\
+Labelled points    & 10 on $(0,0.5)$ & none \\
+Collocation        & 200 uniform on $[0,1]$ & $60\times60$ uniform \\
+Initial-condition points & n/a & $200$ \\
+Boundary points    & n/a & $200$ per side \\
+Seeds              & 1 & 0, 1, 2 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:config} gives the settings for the main oscillator run
+and the main heat run. Several results quoted in the report come from
+runs that deliberately differ from those, and Table~\ref{tab:runs}
+records what changes in each; anything not listed there follows
+Table~\ref{tab:config}. Collocation points are fixed at the start of
+training and are not resampled. Adam is a first-order method, in that
+its second moment is an average of squared gradients and not curvature
+information.
+
+\begin{table}[htb]
+\centering
+\caption{Runs that depart from Table~\ref{tab:config}, and what changes.}
+\label{tab:runs}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{0.30\columnwidth}p{0.62\columnwidth}@{}}
+\toprule
+Run & Departures \\
+\midrule
+Data-only baseline (Sec.~\ref{ssec:baseline})
+  & PyTorch rather than NumPy; seed 0; $2\times10^{4}$ epochs; learning
+    rate $5\times10^{-3}$; PyTorch default initialisation; data term
+    only, no physics or IC term \\
+Gradient check (Sec.~\ref{ssec:gradcheck})
+  & $H=16$; seed 3; $\lambda_{\text{phys}}=\lambda_{\text{IC}}=1$;
+    default initialisation, so $W^{(1)}$ and $b^{(1)}$ at standard
+    deviation 1 and $W^{(2)}$ at $1/\sqrt{16}$, not the values above; no
+    training, gradients evaluated once at initialisation \\
+Weight sweep (App.~\ref{app:sweep})
+  & $\lambda_{\text{phys}}$ takes the seven values of
+    Table~\ref{tab:sweep} \\
+Hard constraint (Sec.~\ref{ssec:hardic})
+  & output $1+t^{2}f_\theta(t)$; IC term removed; $3$, $6$ and
+    $10\times10^{4}$ epochs \\
+Initialisation ablation (App.~\ref{app:ablation})
+  & oscillator: $(\mathrm{sd}\,W^{(1)},\mathrm{sd}\,b^{(1)})$ set to
+    $(1,1)$ instead of $(30,10)$. Heat, $n=5$: first-layer weights at
+    standard deviation $5\pi$ and first-layer biases at 1 \\
+Seed study (App.~\ref{app:seeds})
+  & heat, seeds 0, 1 and 2 for every mode \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Physics weight sweep}
+\label{app:sweep}
+
+All runs in Table~\ref{tab:sweep} share an initialisation, architecture,
+data and collocation points; only $\lambda_{\text{phys}}$ changes.
+
+\begin{table}[htb]
+\centering
+\caption{Effect of the physics weight on the final losses and on the
+RMSE over each half of the interval.}
+\label{tab:sweep}
+\small
+\begin{tabular}{@{}lccc@{}}
+\toprule
+$\lambda_{\text{phys}}$ & $\mathcal{L}_{\text{data}}$ & RMSE $[0,0.5]$ & RMSE $(0.5,1]$ \\
+\midrule
+$0$        & $1.5\times10^{-12}$ & 0.0395 & 0.3125 \\
+$10^{-8}$  & $1.7\times10^{-7}$  & 0.0140 & 0.0951 \\
+$10^{-7}$  & $2.0\times10^{-7}$  & 0.0019 & 0.0312 \\
+$10^{-6}$  & $2.3\times10^{-7}$  & 0.0006 & 0.0076 \\
+$10^{-5}$  & $1.1\times10^{-7}$  & \textbf{0.0003} & \textbf{0.0015} \\
+$10^{-4}$  & $6.1\times10^{-5}$  & 0.0054 & 0.0069 \\
+$10^{-3}$  & $1.6\times10^{-5}$  & 0.0043 & 0.0053 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The error on $(0.5,1]$ falls by more than two orders of magnitude as the
+weight rises to $10^{-5}$, then worsens as the residual starts to
+override the data term. Figure~\ref{fig:pinn} shows the predictions and
+the three loss terms for the weak and strong settings. The physics term
+settles near $3.3$ rather than at zero because the network only
+approximates the solution, not because the residual has a floor: the
+exact solution cancels it term by term. The factor 500 magnifies
+whatever error is left, so a residual of this size is compatible with an
+accurate prediction and $\mathcal{L}_{\text{phys}}$ cannot be read as an
+error measure on its own.
+
+\section{Agreement with autograd}
+\label{app:autograd}
+
+\begin{table}[htb]
+\centering
+\caption{Hand-derived gradients against autograd at initialisation.}
+\label{tab:gradcmp}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Block & relative $\lVert\cdot\rVert_2$ error & max elementwise \\
+\midrule
+$W^{(1)}$ & $3.30\times10^{-16}$ & $9.58\times10^{-4}$ \\
+$b^{(1)}$ & $2.07\times10^{-15}$ & $9.58\times10^{-4}$ \\
+$W^{(2)}$ & $3.70\times10^{-16}$ & $3.79\times10^{-14}$ \\
+$b^{(2)}$ & $1.92\times10^{-16}$ & $1.92\times10^{-16}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In Table~\ref{tab:gradcmp} the elementwise column is dominated by units
+whose gradient is numerically negligible. For $W^{(1)}$ the worst entry
+has magnitude $4.07\times10^{-13}$ against a block median of
+$4.46\times10^{-3}$, and the largest absolute error anywhere in the
+block is $4.87\times10^{-16}$. Wall times were $15.7$\,s for the
+hand-derived version in NumPy and $39.0$\,s for autograd in PyTorch, but
+these are not a fair benchmark: the two use different libraries on a
+problem small enough that framework overhead dominates.
+Figure~\ref{fig:autograd} shows the predictions, the loss curves and the
+growing difference between the two runs.
+
+\section{Training budget for the hard constraint}
+\label{app:budget}
+
+\begin{table}[htb]
+\centering
+\caption{Effect of the training budget on the RMSE of the
+hard-constrained model.}
+\label{tab:budget}
+\small
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Model and budget & RMSE $[0,0.5]$ & RMSE $(0.5,1]$ \\
+\midrule
+Hard, $3\times10^{4}$ epochs  & 0.00705 & 0.01313 \\
+Hard, $6\times10^{4}$ epochs  & 0.00201 & 0.00894 \\
+Hard, $10\times10^{4}$ epochs & 0.00088 & 0.00763 \\
+Soft, $3\times10^{4}$ epochs  & \textbf{0.00035} & \textbf{0.00150} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:budget} covers three budgets with everything else held
+fixed. The error falls at each of the three points tested, which does
+not establish that it falls at every intermediate budget, nor that
+optimisation is the only limit: a finite-width network also carries an
+approximation error that more epochs cannot remove.
+Figure~\ref{fig:hardic} compares the two models over the interval, close
+to the origin, and during training.
+
+\section{Variability across seeds}
+\label{app:seeds}
+
+\begin{table*}[htb]
+\centering
+\caption{Decay rate and relative $L_2$ error for three seeds per mode.}
+\label{tab:seeds}
+\small
+\begin{tabular}{@{}ccccccc@{}}
+\toprule
+$n$ & decay & seed 0 & seed 1 & seed 2 & mean & max/min \\
+\midrule
+1 & 0.10 & $7.19{\times}10^{-4}$ & $7.68{\times}10^{-4}$ & $5.27{\times}10^{-3}$ & $2.25{\times}10^{-3}$ & 7.3 \\
+2 & 0.39 & $3.72{\times}10^{-3}$ & $3.99{\times}10^{-3}$ & $3.82{\times}10^{-3}$ & $3.84{\times}10^{-3}$ & 1.1 \\
+3 & 0.89 & $6.32{\times}10^{-3}$ & $2.35{\times}10^{-3}$ & $2.89{\times}10^{-3}$ & $3.86{\times}10^{-3}$ & 2.7 \\
+4 & 1.58 & $2.94{\times}10^{-2}$ & $9.51{\times}10^{-3}$ & $3.52{\times}10^{-3}$ & $1.41{\times}10^{-2}$ & 8.3 \\
+5 & 2.47 & $7.51{\times}10^{-3}$ & $5.41{\times}10^{-3}$ & $1.64{\times}10^{-2}$ & $9.79{\times}10^{-3}$ & 3.0 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Everything except the seed is held fixed in Table~\ref{tab:seeds}. The
+spread within a mode is of the same order as the difference between
+modes, so the relative difficulty of individual modes cannot be settled
+from one run at this budget. Figure~\ref{fig:heattrain} shows the loss
+curves, the error by mode with that spread, and the three loss terms for
+the first mode.
+
+\section{Initialisation scale}
+\label{app:ablation}
+
+\begin{table}[htb]
+\centering
+\caption{Effect of the first-layer initialisation, with everything else
+held fixed within each half. Normal distributions are given by their
+standard deviation, for the weights and the biases separately.}
+\label{tab:ablation}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}llc@{}}
+\toprule
+Experiment & First layer $(\mathrm{sd}\,W,\ \mathrm{sd}\,b)$ & Error \\
+\midrule
+Oscillator, RMSE $(0.5,1]$ & $(1,\ 1)$    & 0.0910 \\
+                           & $(30,\ 10)$  & \textbf{0.0015} \\
+Heat, $n=5$, rel.\ $L_2$   & PyTorch default & \textbf{$7.5\times10^{-3}$} \\
+                           & $(5\pi,\ 1)$ & $6.8\times10^{-1}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:ablation} comes from \path{src/init_ablation.py}. The
+oscillator rows use the strong physics weight, seed 1 and
+$3\times10^{4}$ epochs; the heat rows use seed 0 and $4\times10^{3}$
+epochs. Both scales change together in the oscillator rows, so this
+varies the first-layer weights and biases jointly rather than the weight
+scale alone. A wide first layer helps the one-layer oscillator network
+by a factor of 61 and harms the three-layer heat network by a factor of
+91,
+so the effect is not a property of physics-informed training in general
+but of a particular architecture meeting a particular target frequency.
+Both halves are single runs at one seed, and Table~\ref{tab:seeds}
+shows how wide the seed spread on the heat problem can be. The factor of
+91 is the ratio measured for this seed; whether it is a
+seed-independent effect size is untested.
+
+\section{Finite-difference benchmark}
+\label{app:bench}
+
+\begin{table}[htb]
+\centering
+\caption{Solver setup and measured error.}
+\label{tab:bench}
+\small
+\begin{tabular}{@{}lc@{}}
+\toprule
+Quantity & Value \\
+\midrule
+Scheme & explicit FTCS \\
+Spatial nodes & 201, $\Delta x=0.005$ \\
+Time step & $\Delta t=1.005\times10^{-3}$ \\
+Stability ratio $\alpha\Delta t/\Delta x^{2}$ & 0.402 \\
+Output grid & $200\times200$ \\
+Relative $L_2$, $n=1$ to $5$ & $2.9\times10^{-5}$ to $9.5\times10^{-4}$ \\
+Solve time, five modes & 0.028\,s \\
+Solve time, one mode & 5.2\,ms \\
+Network inference, same grid & 17.9\,ms \\
+Network training, five modes & 454\,s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:bench} records the setup, taken from
+\path{src/task3_4_solver_benchmark.py} and the two data files it
+writes. The scheme is stable since the ratio stays below $1/2$. Five
+sub-steps are taken per output interval, and the 201 solver nodes are
+mapped onto the 200 output positions by linear interpolation in $x$; the
+200 output times are hit exactly. The solve times include that
+interpolation, so they cover everything needed to return the field on
+the comparison grid. The inference figure is a forward pass of an untrained
+network of the same shape over the same $200\times200$ grid, reported as
+the best of five passes. It is a proxy for the cost of a forward pass
+rather than a measurement of the trained model; the arithmetic does not
+depend on the values of the weights, though we did not verify that the
+runtime is independent of them. All of it ran on the same
+two-core CPU in double precision with no GPU. Repeating the benchmark
+five times gave $0.018$ to $0.028$\,s for the five solves and $9.8$ to
+$17.9$\,ms for a forward pass. The absolute figures therefore carry
+nearly a factor of two of run-to-run noise on this shared two-core
+machine, while the ratio between them stayed between $2.4$ and $3.5$ and
+is the robust part of the comparison. Only the last repeat is stored,
+with its five individual passes and its five per-mode solve times. The
+training figure covers the optimiser loops for five modes at
+$4\times10^{3}$ epochs each, timed once, and excludes the seed study;
+the evaluation passes add less than $0.1$\,s in total, so training and
+training-plus-evaluation agree to the precision recorded.
+
+\section{Figures}
+\label{app:figs}
+
+\begin{figure*}[htb]
+\centering
+\includegraphics[width=\textwidth,height=1.9in,keepaspectratio]{task2_1_data.png}
+\caption{Ten training points on $(0,0.5)$ against the exact solution.}
+\label{fig:data}
+\end{figure*}
+
+\begin{figure*}[htb]
+\centering
+\includegraphics[width=\textwidth,height=1.9in,keepaspectratio]{task2_2_baseline.png}
+\caption{Data-only baseline. The network fits the ten points and leaves
+the reference past $t=0.5$.}
+\label{fig:baseline}
+\end{figure*}
+
+\begin{figure*}[htb]
+\centering
+\includegraphics[width=\textwidth,height=1.9in,keepaspectratio]{task2_4_gradcheck.png}
+\caption{Analytic gradients against central differences for $W^{(1)}$,
+and the effect of the step size.}
+\label{fig:gradcheck}
+\end{figure*}
+
+\begin{figure*}[htb]
+\centering
+\includegraphics[width=\textwidth,height=1.9in,keepaspectratio]{task2_5_pinn_manual.png}
+\caption{Training on the hand-derived gradients with weak and strong
+physics weights, and the three loss terms.}
+\label{fig:pinn}
+\end{figure*}
+
+\begin{figure*}[htb]
+\centering
+\includegraphics[width=\textwidth,height=1.9in,keepaspectratio]{task2_6_autograd.png}
+\caption{Hand-derived gradients against autograd: predictions, loss
+curves, and the difference between the two runs.}
+\label{fig:autograd}
+\end{figure*}
+
+\begin{figure*}[htb]
+\centering
+\includegraphics[width=\textwidth,height=1.9in,keepaspectratio]{task2_7_hard_ic.png}
+\caption{Soft against hard initial conditions over the interval, close
+to the origin, and during training.}
+\label{fig:hardic}
+\end{figure*}
+
+\begin{figure*}[htb]
+\centering
+\includegraphics[width=\textwidth,height=1.9in,keepaspectratio]{task3_1_reference.png}
+\caption{The five initial profiles and their exact solutions. Higher
+modes decay faster, at a rate proportional to $n^2$.}
+\label{fig:heatref}
+\end{figure*}
+
+\begin{figure*}[htb]
+\centering
+\includegraphics[width=\textwidth,height=1.9in,keepaspectratio]{task3_3_pinn.png}
+\caption{Network prediction (dashed) against the exact solution for the
+five initial profiles, at $t=0$, $0.25$, $0.5$, $0.75$ and $1$.}
+\label{fig:heatpinn}
+\end{figure*}
+
+\begin{figure*}[htb]
+\centering
+\includegraphics[width=\textwidth,height=1.9in,keepaspectratio]{task3_3_training.png}
+\caption{Loss per mode, relative error by mode with the spread over
+seeds, and the three loss terms for $n=1$.}
+\label{fig:heattrain}
+\end{figure*}
+
+\end{document}

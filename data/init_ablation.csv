@@ -1,0 +1,5 @@
+experiment,initialisation,error
+oscillator,W1_sd_1_b1_sd_1,9.099980e-02
+oscillator,W1_sd_30_b1_sd_10,1.499318e-03
+heat_n5,pytorch_default,7.506825e-03
+heat_n5,W1_sd_5pi_b1_sd_1,6.819136e-01

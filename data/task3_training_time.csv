@@ -1,0 +1,4 @@
+quantity,seconds
+train_only_five_modes,453.9
+train_and_eval_five_modes,453.9
+epochs_per_mode,4000

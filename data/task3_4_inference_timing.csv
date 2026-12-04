@@ -1,0 +1,15 @@
+quantity,seconds
+fd_solve_five_modes,0.028115
+fd_solve_one_mode_best,0.005176
+net_inference_grid_best_of_5,0.017865
+net_inference_grid_median,0.018571
+net_inference_pass_0,0.021749
+net_inference_pass_1,0.020289
+net_inference_pass_2,0.017865
+net_inference_pass_3,0.017929
+net_inference_pass_4,0.018571
+fd_solve_mode_1,0.005897
+fd_solve_mode_2,0.005563
+fd_solve_mode_3,0.005176
+fd_solve_mode_4,0.005336
+fd_solve_mode_5,0.006143
